@@ -4,6 +4,7 @@ import kotlin.math.atan2
 import kotlin.math.cos
 import kotlin.math.max
 import kotlin.math.min
+import kotlin.math.pow
 import kotlin.math.sin
 import kotlin.math.sqrt
 
@@ -313,7 +314,7 @@ abstract class Blob(
 
     private fun effectiveSpeed(baseSpeed: Float): Float {
         // Bigger blobs move slower; smaller ones are more nimble.
-        val sizeFactor = sqrt(baseRadius / radius)
+        val sizeFactor = (baseRadius / radius).pow(GameConfig.SPEED_SIZE_EXPONENT)
         val powerUpBoost = if (isSpeedBoosted) GameConfig.POWERUP_SPEED_MULTIPLIER else 1f
         // Rewarded as long as there is still any size left to burn - sprinting keeps
         // working right up until it kills the balloon. Ramps from the base multiplier up

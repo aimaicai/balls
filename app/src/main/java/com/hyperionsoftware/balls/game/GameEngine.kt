@@ -338,8 +338,12 @@ class GameEngine(
                 val alignment = exhaustX * towardX + exhaustY * towardY
                 if (alignment <= GameConfig.THRUST_CONE_MIN_ALIGNMENT) continue
 
+                val sizeScale = ((GameConfig.ABSORB_RATIO - target.radius / source.radius) /
+                    (GameConfig.ABSORB_RATIO - 1f)).coerceIn(0f, 1f)
+                if (sizeScale <= 0f) continue
+
                 val falloff = 1f - distance / maxRange
-                val strength = GameConfig.THRUST_FORCE_PER_SECOND * falloff * alignment * dt
+                val strength = GameConfig.THRUST_FORCE_PER_SECOND * falloff * alignment * sizeScale * dt
                 target.position.x += towardX * strength
                 target.position.y += towardY * strength
                 target.clampToWorld()

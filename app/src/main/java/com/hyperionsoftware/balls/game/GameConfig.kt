@@ -41,6 +41,13 @@ object GameConfig {
     const val PLAYER_BASE_SPEED = 280f
     const val BOT_BASE_SPEED = 240f
 
+    // Speed scales with (baseRadius / radius) ^ this: bigger balloons are slower, smaller ones
+    // quicker. It used to be a square root (0.5), which made anything small enough to absorb
+    // (at least ABSORB_RATIO smaller) about as fast as its hunter or faster - a balloon 1.5x
+    // bigger was already slower than its prey, so mid-game chases almost never ended. A
+    // flatter curve keeps small balloons nimble without making them uncatchable.
+    const val SPEED_SIZE_EXPONENT = 0.3f
+
     // Power-up density is user-selectable (1..30 from the main menu). At level N there can be
     // up to POWERUP_MAX_COUNT_PER_LEVEL * N power-ups alive at full safe-zone area, spawning
     // N times as often. The actual cap scales down with the zone's area as it shrinks (see
@@ -285,6 +292,11 @@ object GameConfig {
     const val THRUST_RANGE_MULTIPLIER = 4f
     const val THRUST_CONE_MIN_ALIGNMENT = 0.3f
     const val THRUST_FORCE_PER_SECOND = 320f
+    // The push also depends on how big the target is next to the source: full strength on
+    // anything up to the source's own size, fading out linearly to nothing on a target
+    // ABSORB_RATIO times bigger. Otherwise a fleeing prey's exhaust shoved its hunter back as
+    // hard as anything else, often faster than the hunter could close in, and a chase could
+    // never end; now a balloon big enough to absorb another punches straight through its blast.
 
     // Movement is direct (joystick magnitude drives speed immediately), but direction
     // changes are gentle: facingDirection turns toward wherever it's aimed at this
