@@ -99,6 +99,13 @@ class BalloonBody {
         private set
     private var yawSpeed = 0f
     private var flutter = 0f
+    private var idlePhase = 0f
+    // 0..1, anything stable per balloon, so they don't all shiver in step (see BalloonBodies).
+    var idleSeed = 0f
+        set(value) {
+            if (field != value) idlePhase = value * TWO_PI
+            field = value
+        }
 
     private val partners = arrayOfNulls<BalloonBody>(MAX_CONTACTS)
     private val shares = FloatArray(MAX_CONTACTS)
@@ -131,6 +138,20 @@ class BalloonBody {
         for (k in 0 until SPOKES) {
             val kick = (if (k % 2 == 0) 1f else -1f) * (0.4f + random.nextFloat()) - 0.5f
             shapeSpeed[k] += kick * SHOCK_KICK * intensity
+        }
+    }
+
+    // Swallowing another balloon at `worldAngle` (radians, like atan2, from this balloon's center):
+    // the latex there bulges out as the other one's air rushes in, then the whole body wobbles as
+    // it settles into its new size. `strength` is about how much bigger the bulge is, in radii
+    // per second of kick (the victim's size relative to this one's is a good measure).
+    fun gulp(worldAngle: Float, strength: Float) {
+        val local = worldAngle - (drawnHeading + HALF_PI)
+        val kick = strength.coerceIn(0.2f, 1.2f) * GULP_KICK * intensity
+        for (k in 0 until SPOKES) {
+            val alignment = cos(k * TWO_PI / SPOKES - local)
+            // Outward where it comes in, a little inward on the far side - the air sloshing across.
+            shapeSpeed[k] += kick * (if (alignment > 0f) alignment * alignment * alignment else 0.35f * alignment)
         }
     }
 
@@ -203,6 +224,7 @@ class BalloonBody {
 
     fun simulate(dt: Float) {
         if (dt <= 0f) return
+        idlePhase += IDLE_SPEED * dt * (0.8f + 0.4f * idleSeed)
         // The balloon's own frame: the sprite is rotated by heading + 90 degrees (its front is -y).
         val rotation = drawnHeading + HALF_PI
         val c = cos(rotation)
@@ -278,6 +300,14 @@ class BalloonBody {
                 val along = COS[k] * localAx + SIN[k] * localAy
                 load[k] -= INERTIA * intensity * (along + SQUASH * (along * along / acceleration - 0.5f * acceleration)) / REFERENCE_ACCELERATION
             }
+        }
+        // Never quite still: a balloon flying through the air keeps shivering a little, slow
+        // broad wobbles of its latex buffeted by the flow - the cue that reads "rubber" rather
+        // than "glass" even when nothing's touching it.
+        val idle = IDLE_WOBBLE * intensity * min(speed / REFERENCE_SPEED, 1.5f)
+        for (k in 0 until SPOKES) {
+            val a = k * TWO_PI / SPOKES
+            load[k] += idle * (sin(2f * a + idlePhase) + 0.6f * sin(3f * a - 1.3f * idlePhase + idleSeed * 6f))
         }
         if (boosting && thrusting) {
             // Smoothed noise, so it shakes the broad neck modes rather than exciting the finest
@@ -357,7 +387,7 @@ class BalloonBody {
         private const val BASE_FREQUENCY = 7f
         private const val MIN_FREQUENCY = 3.5f
         private const val MAX_FREQUENCY = 10f
-        private const val DAMPING_RATIO = 0.16f
+        private const val DAMPING_RATIO = 0.11f
         private const val FROZEN_DAMPING_FACTOR = 4f
         // At cruising speed the front flattens by about 4% of the radius, at a full sprint
         // about 15%; a cruising turn swells the outer side by about 6%. Smaller than that
@@ -374,6 +404,12 @@ class BalloonBody {
         private const val ACCELERATION_SMOOTHING = 0.05f
         // How hard a static shock kicks the membrane, in radii per second.
         private const val SHOCK_KICK = 5f
+        // How hard swallowing a balloon kicks the latex where it goes in (see gulp).
+        private const val GULP_KICK = 3.2f
+        // The idle shiver: its strength (in units of the membrane's stiffness, like the other
+        // loads) and how fast it drifts, radians per frame.
+        private const val IDLE_WOBBLE = 0.012f
+        private const val IDLE_SPEED = 0.045f
         private const val MIN_SCALE = 0.6f
         private const val MAX_SCALE = 1.4f
         private const val MAX_SUBSTEP = 1f / 300f
@@ -387,10 +423,11 @@ class BalloonBody {
         // Contacts: how far apart (beyond touching) two balloons still count as pressed together
         // - the engine's bounce always leaves them a couple of pixels apart - and how deep they
         // press into each other when driving into one another.
-        private const val CONTACT_SLOP_PX = 4f
-        private const val CONTACT_SLOP_FRACTION = 0.02f
-        private const val PRESS_DEPTH_PER_REFERENCE_SPEED = 0.2f
-        private const val MAX_PRESS_DEPTH = 0.3f
+        private const val CONTACT_SLOP_PX = 6f
+        private const val CONTACT_SLOP_FRACTION = 0.06f
+        private const val REST_PRESS_DEPTH = 0.12f
+        private const val PRESS_DEPTH_PER_REFERENCE_SPEED = 0.3f
+        private const val MAX_PRESS_DEPTH = 0.35f
         private const val FROZEN_COMPLIANCE = 0.05f
         private const val OFFSET_SMOOTHING = 0.035f
         private const val MAX_OFFSET = 0.3f
@@ -479,7 +516,12 @@ class BalloonBody {
 
             // Drawn, they close whatever gap the engine left and then press in by how hard
             // they're driving into each other - the lighter one giving way more.
-            val depth = min(PRESS_DEPTH_PER_REFERENCE_SPEED * a.intensity * pressing / REFERENCE_SPEED, MAX_PRESS_DEPTH) *
+            // Even just resting against each other they squash into a flat face - that's what
+            // tells two balloons apart from two marbles. The face is widest between balloons of
+            // about the same size: a much bigger one barely notices a small one leaning on it.
+            val similarity = min(a.radius, b.radius) / max(a.radius, b.radius)
+            val resting = REST_PRESS_DEPTH * (0.4f + 0.6f * similarity)
+            val depth = min(resting * a.intensity + PRESS_DEPTH_PER_REFERENCE_SPEED * a.intensity * pressing / REFERENCE_SPEED, MAX_PRESS_DEPTH) *
                 min(a.radius, b.radius)
             val closing = distance - touching + depth
             val aWeight = b.radius / touching

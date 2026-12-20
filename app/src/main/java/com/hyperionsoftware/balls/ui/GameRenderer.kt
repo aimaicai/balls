@@ -138,7 +138,7 @@ class GameRenderer(private val view: GameView) : ApplicationAdapter() {
         val color: Int,
         val absorber: Blob,
         var elapsed: Float = 0f,
-        val duration: Float = 0.35f
+        val duration: Float = 0.45f
     )
     // A brief additive burst of light - where a balloon popped, or an item went off.
     private class Flash(val x: Float, val y: Float, val radius: Float, val color: Int, var ttl: Float, val maxTtl: Float = ttl)
@@ -204,6 +204,12 @@ class GameRenderer(private val view: GameView) : ApplicationAdapter() {
 
     // Whether each balloon (by id) was frozen last frame - to catch the moment it thaws.
     private var wasFrozen = BooleanArray(0)
+    // The radius each balloon is drawn at: a balloon that swallows another swells up to its new
+    // size over a moment (see SWELL_SECONDS) instead of popping straight to it.
+    private var shownRadius = FloatArray(0)
+    // Smudges of swallowed balloons' color on the latex of whoever swallowed them, by blob id
+    // (see BalloonPainter.Stain).
+    private val stains = HashMap<Int, ArrayList<BalloonPainter.Stain>>()
 
     // Sounds and vibration go out from a thread of their own: starting an AudioTrack or the
     // vibrator is a call into a system service that can take milliseconds, and a discharge's
@@ -334,6 +340,8 @@ class GameRenderer(private val view: GameView) : ApplicationAdapter() {
         particles.clear()
         fx.clear()
         wasFrozen = BooleanArray(params.botCount + 1)
+        shownRadius = FloatArray(params.botCount + 1)
+        stains.clear()
         maxSizeAchievementChecked = false
         maxBoostAchievementChecked = false
         matchPeakSize = 0
@@ -405,9 +413,21 @@ class GameRenderer(private val view: GameView) : ApplicationAdapter() {
 
             val victim = engine.blobs.find { it.id == victimId }
             val absorber = engine.blobs.find { it.id == absorberId }
-            if (victim != null && absorber != null && isNearView(x, y, victim.radius)) {
-                absorbAnims.add(AbsorbAnim(x, y, victim.radius, victim.color, absorber))
-                popBurst(x, y, victim.radius, victim.color)
+            stains.remove(victimId)
+            if (victim != null && absorber != null) {
+                // Where, on the absorber's latex, the other one went in - kept relative to the
+                // way it faces, so the smudge turns with it.
+                val angle = MathUtils.atan2(y - absorber.position.y, x - absorber.position.x)
+                val heading = MathUtils.atan2(absorber.facingDirection.y, absorber.facingDirection.x)
+                val list = stains.getOrPut(absorberId) { ArrayList() }
+                if (list.size >= MAX_STAINS) list.removeAt(0)
+                val share = (victim.radius / absorber.radius).coerceIn(0.25f, 0.85f)
+                list.add(BalloonPainter.Stain(angle - heading, victim.color, share, beaconPhase))
+                if (isNearView(x, y, victim.radius)) {
+                    absorbAnims.add(AbsorbAnim(x, y, victim.radius, victim.color, absorber))
+                    bodies.gulp(absorberId, angle, share * 2f)
+                    popBurst(x, y, victim.radius, victim.color)
+                }
             }
         }
 
@@ -649,7 +669,7 @@ class GameRenderer(private val view: GameView) : ApplicationAdapter() {
 
     // A popped balloon: confetti in its color flying out, a few bright sparks and a flash.
     private fun popBurst(x: Float, y: Float, radius: Float, color: Int) {
-        val pieces = 16
+        val pieces = 8
         for (i in 0 until pieces) {
             val angle = MathUtils.random(MathUtils.PI2)
             val speed = MathUtils.random(160f, 420f) * (0.6f + radius / 120f)
@@ -836,7 +856,7 @@ class GameRenderer(private val view: GameView) : ApplicationAdapter() {
         painter.additive(true)
         drawSafeZoneGlow(engine)
         for (powerUp in engine.powerUps) {
-            if (isVisible(powerUp.position.x, powerUp.position.y, powerUp.radius * 4f, left, top, right, bottom)) {
+            if (isVisible(powerUp.position.x, powerUp.position.y, powerUp.radius * 4.5f, left, top, right, bottom)) {
                 drawPowerUpHalo(powerUp)
             }
         }
@@ -854,11 +874,21 @@ class GameRenderer(private val view: GameView) : ApplicationAdapter() {
         // Only balloons actually on screen get drawn - with 100 bots spread over the whole
         // arena, only a handful are ever visible at once - and only those have their latex
         // simulated (see BalloonBodies).
+        val swell = 1f - exp(-dt / SWELL_SECONDS)
+        for (blob in engine.blobs) {
+            if (blob.id >= shownRadius.size) continue
+            val shown = shownRadius[blob.id]
+            // Grows smoothly, but shrinks (leaking, sprinting) right away - that's already gradual.
+            shownRadius[blob.id] = if (shown <= 0f || blob.radius < shown) blob.radius else shown + (blob.radius - shown) * swell
+        }
+        // The swallowed balloons being drawn in go under everything, so their absorber covers them.
+        drawAbsorbAnimations(dt)
+
         bodies.beginFrame()
         for (blob in engine.blobs) {
             if (!blob.alive || !isBlobVisible(blob, left, top, right, bottom)) continue
             bodies.track(
-                blob.id, blob === player, blob.position.x, blob.position.y, blob.radius,
+                blob.id, blob === player, blob.position.x, blob.position.y, radiusOf(blob),
                 blob.facingDirection.x, blob.facingDirection.y, blob.currentSpeed,
                 blob.isThrusting, blob.isBoosting, blob.isFrozen, dt
             )
@@ -895,7 +925,6 @@ class GameRenderer(private val view: GameView) : ApplicationAdapter() {
         particles.draw(painter, Particles.Kind.MIST, painter.atlas.glow, left, top, right, bottom)
         fx.drawOver(left, top, right, bottom)
 
-        drawAbsorbAnimations(dt)
         drawEffectRipples(dt, left, top, right, bottom)
         particles.draw(painter, Particles.Kind.CONFETTI, painter.atlas.white, left, top, right, bottom)
 
@@ -935,6 +964,9 @@ class GameRenderer(private val view: GameView) : ApplicationAdapter() {
         painter.end()
     }
 
+    private fun radiusOf(blob: Blob): Float =
+        shownRadius.getOrNull(blob.id)?.takeIf { it > 0f } ?: blob.radius
+
     private fun stateOf(blob: Blob): BalloonPainter.State = balloonState.apply {
         val isPlayer = blob === engine?.player
         val body = bodies[blob.id]
@@ -950,7 +982,9 @@ class GameRenderer(private val view: GameView) : ApplicationAdapter() {
             facingX = blob.facingDirection.x
             facingY = blob.facingDirection.y
         }
-        radius = blob.radius
+        radius = radiusOf(blob)
+        stains = this@GameRenderer.stains[blob.id]
+        stainClock = beaconPhase
         charge = blob.staticCharge
         seed = blob.id * 37 + 11
         color = blob.color
@@ -1081,24 +1115,74 @@ class GameRenderer(private val view: GameView) : ApplicationAdapter() {
         painter.ring(cx, cy, r, r + 34f, SAFE_ZONE_GLOW_COLOR, pulse, SAFE_ZONE_GLOW_COLOR, 0f)
     }
 
-    private fun drawPowerUpHalo(powerUp: PowerUp) {
-        val pulse = 0.75f + 0.25f * sin(beaconPhase * 4f + powerUp.position.x * 0.01f)
-        painter.color(powerUpColor(powerUp.type), 0.5f * pulse)
-        painter.glow(powerUp.position.x, powerUp.position.y, powerUp.radius * 3.2f)
+    // Each power-up on its own beat, so a field of them doesn't pulse in lockstep.
+    private fun powerUpSeed(powerUp: PowerUp): Float = powerUp.position.x * 0.013f + powerUp.position.y * 0.007f
+
+    // How much it's swelling right now: power-ups breathe, a quick heartbeat-like double pulse.
+    private fun powerUpBeat(powerUp: PowerUp): Float {
+        val t = beaconPhase * POWERUP_BEAT_SPEED + powerUpSeed(powerUp)
+        return 1f + 0.09f * sin(t) + 0.05f * sin(2f * t + 0.8f)
     }
 
+    // The light around a power-up, additive and under everything: a wide fluorescent halo that
+    // throbs with it, a hot tight glow, and a few sparks orbiting it.
+    private fun drawPowerUpHalo(powerUp: PowerUp) {
+        val cx = powerUp.position.x
+        val cy = powerUp.position.y
+        val color = powerUpColor(powerUp.type)
+        val seed = powerUpSeed(powerUp)
+        val beat = powerUpBeat(powerUp)
+        val r = powerUp.radius * beat
+        val pulse = 0.7f + 0.3f * sin(beaconPhase * POWERUP_BEAT_SPEED + seed)
+        painter.color(color, 0.6f * pulse)
+        painter.glow(cx, cy, r * 3.8f)
+        painter.color(color, 0.9f)
+        painter.glow(cx, cy, r * 1.9f)
+        val spin = beaconPhase * 2.6f + seed
+        for (i in 0 until POWERUP_ORBITERS) {
+            val a = spin + i * MathUtils.PI2 / POWERUP_ORBITERS
+            val orbit = r * (1.75f + 0.15f * sin(beaconPhase * 3f + i * 2f + seed))
+            val ox = cx + MathUtils.cos(a) * orbit
+            val oy = cy + MathUtils.sin(a) * orbit
+            // A short comet tail behind each spark.
+            for (tail in 1..3) {
+                val ta = a - tail * 0.16f
+                painter.color(color, 0.5f / tail)
+                painter.glow(cx + MathUtils.cos(ta) * orbit, cy + MathUtils.sin(ta) * orbit, r * (0.42f - tail * 0.07f))
+            }
+            painter.color(Color.WHITE, 0.9f)
+            painter.glow(ox, oy, r * 0.3f)
+            painter.color(color, 1f)
+            painter.glow(ox, oy, r * 0.5f)
+        }
+    }
+
+    // The power-up itself, like a neon sign: a dark core so its icon stands out, a thick tube of
+    // fluorescent color around it with a white-hot line down its middle, all throbbing with the
+    // halo - and the icon rocking gently.
     private fun drawPowerUp(powerUp: PowerUp) {
         val cx = powerUp.position.x
         val cy = powerUp.position.y
         if (powerUp.type == PowerUpType.SHIELD) drawSupplyDropBeacon(cx, cy)
-        painter.color(powerUpColor(powerUp.type))
-        painter.disc(cx, cy, powerUp.radius)
-        // A little gloss, like the balloons.
-        painter.color(Color.WHITE, 0.35f)
-        painter.glow(cx - powerUp.radius * 0.35f, cy - powerUp.radius * 0.4f, powerUp.radius * 0.55f)
+        val color = powerUpColor(powerUp.type)
+        val seed = powerUpSeed(powerUp)
+        val r = powerUp.radius * powerUpBeat(powerUp)
+        painter.color(color)
+        painter.disc(cx, cy, r)
+        painter.color(BalloonPainter.darken(color, 0.22f))
+        painter.disc(cx, cy, r * 0.74f)
+        painter.color(color, 0.55f)
+        painter.glow(cx, cy, r * 0.95f)
+        painter.color(Color.WHITE, 0.75f)
+        painter.circleStroke(cx, cy, r * 0.87f, max(1.5f, r * 0.08f))
+        // A glint sliding round the tube.
+        val glintAngle = beaconPhase * 1.7f + seed
+        painter.color(Color.WHITE, 0.8f)
+        painter.glow(cx + MathUtils.cos(glintAngle) * r * 0.87f, cy + MathUtils.sin(glintAngle) * r * 0.87f, r * 0.4f)
         painter.color(Color.WHITE)
-        val iconSize = Atlas.ICON_CELL / Atlas.GAME_ICON_SCALE
-        painter.region(painter.atlas.gameIcons[powerUp.type.ordinal], cx, cy, iconSize, iconSize)
+        val iconSize = Atlas.ICON_CELL / Atlas.GAME_ICON_SCALE * (r / powerUp.radius)
+        val rock = 12f * sin(beaconPhase * 2.2f + seed)
+        painter.region(painter.atlas.gameIcons[powerUp.type.ordinal], cx, cy, iconSize, iconSize, rock)
     }
 
     // A rare supply drop (always SHIELD) is telegraphed with pulsing outward rings.
@@ -1349,14 +1433,20 @@ class GameRenderer(private val view: GameView) : ApplicationAdapter() {
                 iterator.remove()
                 continue
             }
-            // Eased pull toward the absorber's current (moving) position, shrinking and fading
-            // as it goes, so it visibly gets dragged in and swallowed.
-            val eased = progress * progress
-            val x = anim.startX + (anim.absorber.position.x - anim.startX) * eased
-            val y = anim.startY + (anim.absorber.position.y - anim.startY) * eased
-            val radius = (anim.startRadius * (1f - progress)).coerceAtLeast(0f)
-            painter.color(anim.color, 1f - progress)
-            painter.disc(x, y, radius)
+            // Sucked toward the absorber's (moving) center, drawn under it so it disappears into
+            // it, shrinking as it goes and stretched along the pull like something squeezed
+            // through a gap.
+            val eased = progress * progress * (3f - 2f * progress)
+            val tx = anim.absorber.position.x
+            val ty = anim.absorber.position.y
+            val x = anim.startX + (tx - anim.startX) * eased
+            val y = anim.startY + (ty - anim.startY) * eased
+            val radius = (anim.startRadius * (1f - 0.75f * eased)).coerceAtLeast(0f)
+            val pullAngle = MathUtils.atan2(ty - anim.startY, tx - anim.startX) * MathUtils.radiansToDegrees
+            val stretch = 1f + 0.6f * sin(progress * MathUtils.PI)
+            painter.color(anim.color, 1f - progress * progress)
+            val side = radius * Atlas.DISC_SPRITE_SCALE
+            painter.region(painter.atlas.disc, x, y, side * stretch, side / stretch, pullAngle)
         }
     }
 
@@ -1674,6 +1764,14 @@ class GameRenderer(private val view: GameView) : ApplicationAdapter() {
     }
 
     companion object {
+        // How long a balloon takes to swell to its new size after swallowing another (time
+        // constant, seconds), and how many smudges of swallowed colors it can carry at once.
+        private const val SWELL_SECONDS = 0.12f
+        // Power-ups' throb (radians per second) and how many sparks orbit each one.
+        private const val POWERUP_BEAT_SPEED = 5f
+        private const val POWERUP_ORBITERS = 3
+        private const val MAX_STAINS = 4
+
         private const val PARTICLE_CAPACITY = 2400
         // How strongly a range ring shows while nothing is in reach, relative to while something is.
         private const val RANGE_IDLE_EMPHASIS = 0.55f
@@ -1729,16 +1827,18 @@ class GameRenderer(private val view: GameView) : ApplicationAdapter() {
 
         private val POWER_UP_COLORS = PowerUpType.values().map {
             when (it) {
-                PowerUpType.SPEED -> Color.parseColor("#FFC107")
-                PowerUpType.GROWTH -> Color.parseColor("#81C784")
-                PowerUpType.INVISIBILITY -> Color.parseColor("#7E57C2")
-                PowerUpType.SHIELD -> Color.parseColor("#4FC3F7")
-                PowerUpType.REPEL -> Color.parseColor("#EC407A")
-                PowerUpType.FREEZE -> Color.parseColor("#26C6DA")
-                PowerUpType.HOOK -> Color.parseColor("#A1887F")
-                PowerUpType.SPEED_UP -> Color.parseColor("#FF7043")
-                PowerUpType.AGILITY_UP -> Color.parseColor("#00897B")
-                PowerUpType.POTENCY_UP -> Color.parseColor("#D32F2F")
+                // Fluorescent: every one a fully saturated, bright hue, far enough apart to tell
+                // them apart at a glance.
+                PowerUpType.SPEED -> Color.parseColor("#FFEA00")
+                PowerUpType.GROWTH -> Color.parseColor("#39FF14")
+                PowerUpType.INVISIBILITY -> Color.parseColor("#B026FF")
+                PowerUpType.SHIELD -> Color.parseColor("#00B0FF")
+                PowerUpType.REPEL -> Color.parseColor("#FF2E93")
+                PowerUpType.FREEZE -> Color.parseColor("#00FFF2")
+                PowerUpType.HOOK -> Color.parseColor("#FF9100")
+                PowerUpType.SPEED_UP -> Color.parseColor("#FF1744")
+                PowerUpType.AGILITY_UP -> Color.parseColor("#C6FF00")
+                PowerUpType.POTENCY_UP -> Color.parseColor("#FF00E6")
             }
         }.toIntArray()
     }

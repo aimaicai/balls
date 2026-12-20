@@ -49,6 +49,7 @@ class BalloonBodies {
         if (id >= bodies.size) bodies = bodies.copyOf(max(id + 1, bodies.size * 2))
         val body = bodies[id] ?: BalloonBody().also { bodies[id] = it }
         body.intensity = intensity
+        body.idleSeed = ((id * 0.618034f) % 1f)
         body.prepare(frame, isPlayer, x, y, radius, facingX, facingY, speed, thrusting, boosting, frozen, dt)
         active.add(body)
         return body
@@ -80,6 +81,11 @@ class BalloonBodies {
     }
 
     private val shockRandom = java.util.Random()
+
+    // `id` swallowing a balloon at `worldAngle` from its center, if it's on screen.
+    fun gulp(id: Int, worldAngle: Float, strength: Float) {
+        get(id)?.gulp(worldAngle, strength)
+    }
 
     fun clear() {
         bodies.fill(null)

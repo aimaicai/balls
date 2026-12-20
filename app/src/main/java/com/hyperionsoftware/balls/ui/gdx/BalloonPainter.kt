@@ -6,7 +6,9 @@ import com.badlogic.gdx.math.MathUtils
 import com.hyperionsoftware.balls.cosmetics.BalloonSticker
 import com.hyperionsoftware.balls.cosmetics.ExhaustStyle
 import kotlin.math.atan2
+import kotlin.math.min
 import kotlin.math.sin
+import kotlin.math.sqrt
 
 // Everything a single balloon looks like, shared by GameRenderer and RaceRenderer so a Grand
 // Prix racer is always exactly the same balloon as a classic-mode one. Takes plain values
@@ -47,7 +49,15 @@ class BalloonPainter(private val painter: Painter, private val particles: Partic
         // with it for a moment instead of being left behind at once.
         var velocityX = 0f
         var velocityY = 0f
+        // Smudges of swallowed balloons' color (see Stain), and the clock their birth times are on.
+        var stains: List<Stain>? = null
+        var stainClock = 0f
     }
+
+    // Where a swallowed balloon went in, its color stays on the latex for a while: a soft smudge
+    // that spreads out and fades as it mixes in. `angle` is where, in radians relative to the
+    // way the balloon faces; `share` the swallowed one's size relative to the swallower's.
+    class Stain(val angle: Float, val color: Int, val share: Float, val born: Float)
 
     private val atlas = painter.atlas
     private val auraRandom = java.util.Random()
@@ -335,6 +345,7 @@ class BalloonPainter(private val painter: Painter, private val particles: Partic
         val size = s.radius * Atlas.BALLOON_SPRITE_SCALE
         painter.color(s.color, s.alpha)
         balloonLayer(s, atlas.balloon, size, angle)
+        drawStains(s)
 
         // The pre-rotated shading variant nearest this angle (see Atlas.drawLightingVariant), so
         // the light stays put as the balloon turns...
@@ -349,6 +360,39 @@ class BalloonPainter(private val painter: Painter, private val particles: Partic
             painter.deformed(atlas.highlight, s.x, s.y, highlightSize, 0f, body.shape, angle, stride = fanStride(s))
         } else {
             painter.region(atlas.highlight, s.x, s.y, highlightSize, highlightSize)
+        }
+    }
+
+    // Under the shading, so the light falls on the smudges the same as on the rest of the latex.
+    private fun drawStains(s: State) {
+        val stains = s.stains ?: return
+        if (stains.isEmpty()) return
+        val heading = MathUtils.atan2(s.facingY, s.facingX)
+        for (stain in stains) {
+            val age = s.stainClock - stain.born
+            if (age < 0f || age >= STAIN_LIFETIME) continue
+            val t = age / STAIN_LIFETIME
+            // Seeps in quickly, then spreads and fades slowly.
+            val seep = (age / STAIN_SEEP_SECONDS).coerceAtMost(1f)
+            val alpha = STAIN_ALPHA * seep * (1f - t) * (1f - t) * s.alpha
+            if (alpha <= 0.01f) continue
+            val spread = 0.75f + 0.45f * sqrt(t)
+            val size = s.radius * (0.35f + 0.35f * stain.share) * spread
+            // Kept far enough inside the outline there (narrower toward the knot) that the
+            // smudge's visible part never spills off the latex onto the floor.
+            val local = stain.angle - MathUtils.HALF_PI
+            // The narrowest reach around that direction, not just along it: toward the back the
+            // outline runs out along the thin knot, which would leave the smudge's sides hanging off.
+            var reach = Float.MAX_VALUE
+            for (step in -2..2) {
+                val probe = local + step * 0.3f
+                reach = min(reach, outlineRadius(s, ((probe % MathUtils.PI2) + MathUtils.PI2) % MathUtils.PI2))
+            }
+            val room = s.radius * reach - size * 0.6f
+            val distance = min(s.radius * (0.62f - 0.2f * stain.share) * (1f - 0.25f * t), room).coerceAtLeast(0f)
+            val a = heading + stain.angle
+            painter.color(stain.color, alpha)
+            painter.glow(s.x + MathUtils.cos(a) * distance, s.y + MathUtils.sin(a) * distance, size)
         }
     }
 
@@ -525,6 +569,9 @@ class BalloonPainter(private val painter: Painter, private val particles: Partic
     }
 
     companion object {
+        private const val STAIN_LIFETIME = 8f
+        private const val STAIN_SEEP_SECONDS = 0.35f
+        private const val STAIN_ALPHA = 0.85f
         private val REST_SHAPE = FloatArray(BalloonBody.SPOKES) { 1f }
         private const val COARSE_FAN_RADIUS = 90f
         // How far a balloon's drawing reaches past its center, as a multiple of its radius:

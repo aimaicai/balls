@@ -514,17 +514,21 @@ class Atlas {
             val unit = center / HIGHLIGHT_EXTENT
             canvas.translate(center, center)
             canvas.scale(unit, unit)
-            drawStreak(canvas, -0.4f, -0.34f, 0.13f, 0.27f, 22f, 170)
-            drawStreak(canvas, 0.6f, -0.06f, 0.06f, 0.2f, -12f, 70)
+            // Latex has a satin sheen rather than glass's sharp reflections: a broad, soft glow
+            // under a gentler streak, and only a muted glint - crisp bright highlights were what
+            // made the balloons read as glass baubles.
+            drawStreak(canvas, -0.3f, -0.3f, 0.3f, 0.36f, 22f, 55)
+            drawStreak(canvas, -0.4f, -0.34f, 0.16f, 0.29f, 22f, 115)
+            drawStreak(canvas, 0.6f, -0.06f, 0.07f, 0.2f, -12f, 45)
             val glint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
                 shader = RadialGradient(
-                    -0.33f, -0.55f, 0.08f,
-                    intArrayOf(Color.argb(230, 255, 255, 255), Color.TRANSPARENT),
+                    -0.33f, -0.55f, 0.11f,
+                    intArrayOf(Color.argb(140, 255, 255, 255), Color.TRANSPARENT),
                     null,
                     Shader.TileMode.CLAMP
                 )
             }
-            canvas.drawCircle(-0.33f, -0.55f, 0.08f, glint)
+            canvas.drawCircle(-0.33f, -0.55f, 0.11f, glint)
         }
 
         // A soft-edged elliptical streak of light, centered at (x, y), tilted by `angle`.
