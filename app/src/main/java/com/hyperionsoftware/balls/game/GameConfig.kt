@@ -59,7 +59,9 @@ object GameConfig {
     const val POWERUP_DEFAULT_FREQUENCY_LEVEL = 15
     const val POWERUP_SPAWN_MIN_SECONDS = 3f
     const val POWERUP_SPAWN_MAX_SECONDS = 6f
-    const val POWERUP_RADIUS = 16f
+    // Matches the drawn icon (about 50px across, see GameRenderer.drawPowerUp), so touching
+    // what you see is what picks it up.
+    const val POWERUP_RADIUS = 22f
 
     const val POWERUP_SPEED_MULTIPLIER = 2f
     const val POWERUP_SPEED_DURATION = 4f

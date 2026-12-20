@@ -1338,71 +1338,147 @@ class GameRenderer(private val view: GameView) : ApplicationAdapter() {
     // Each power-up on its own beat, so a field of them doesn't pulse in lockstep.
     private fun powerUpSeed(powerUp: PowerUp): Float = powerUp.position.x * 0.013f + powerUp.position.y * 0.007f
 
-    // How much it's swelling right now: power-ups breathe, a quick heartbeat-like double pulse.
-    private fun powerUpBeat(powerUp: PowerUp): Float {
-        val t = beaconPhase * POWERUP_BEAT_SPEED + powerUpSeed(powerUp)
-        return 1f + 0.09f * sin(t) + 0.05f * sin(2f * t + 0.8f)
+    // A power-up is nothing but its icon, big and glowing like a neon sign, each one moving its
+    // own way - the shape and the motion tell them apart at a glance, the color only helps.
+    // Where it is and how it's drawn this frame, for the icon and the light under it alike.
+    private class IconPose {
+        var x = 0f
+        var y = 0f
+        var size = 0f
+        var rotation = 0f
+        var alpha = 1f
+        // Fading copies trailing behind it (SPEED, SPEED_UP): their offset step, and how many.
+        var trailX = 0f
+        var trailY = 0f
+        var trails = 0
     }
 
-    // The light around a power-up, additive and under everything: a wide fluorescent halo that
-    // throbs with it, a hot tight glow, and a few sparks orbiting it.
-    private fun drawPowerUpHalo(powerUp: PowerUp) {
-        val cx = powerUp.position.x
-        val cy = powerUp.position.y
-        val color = powerUpColor(powerUp.type)
+    private val iconPose = IconPose()
+
+    private fun posePowerUp(powerUp: PowerUp): IconPose = iconPose.apply {
+        val t = beaconPhase
         val seed = powerUpSeed(powerUp)
-        val beat = powerUpBeat(powerUp)
-        val r = powerUp.radius * beat
-        val pulse = 0.7f + 0.3f * sin(beaconPhase * POWERUP_BEAT_SPEED + seed)
-        painter.color(color, 0.6f * pulse)
-        painter.glow(cx, cy, r * 3.8f)
-        painter.color(color, 0.9f)
-        painter.glow(cx, cy, r * 1.9f)
-        val spin = beaconPhase * 2.6f + seed
-        for (i in 0 until POWERUP_ORBITERS) {
-            val a = spin + i * MathUtils.PI2 / POWERUP_ORBITERS
-            val orbit = r * (1.75f + 0.15f * sin(beaconPhase * 3f + i * 2f + seed))
-            val ox = cx + MathUtils.cos(a) * orbit
-            val oy = cy + MathUtils.sin(a) * orbit
-            // A short comet tail behind each spark.
-            for (tail in 1..3) {
-                val ta = a - tail * 0.16f
-                painter.color(color, 0.5f / tail)
-                painter.glow(cx + MathUtils.cos(ta) * orbit, cy + MathUtils.sin(ta) * orbit, r * (0.42f - tail * 0.07f))
+        val base = powerUp.radius * POWERUP_ICON_SCALE
+        x = powerUp.position.x
+        y = powerUp.position.y
+        size = base
+        rotation = 0f
+        alpha = 1f
+        trails = 0
+        when (powerUp.type) {
+            // The chevrons keep rushing forward and starting over, streaking.
+            PowerUpType.SPEED -> {
+                val cycle = ((t * 1.6f + seed) % 1f + 1f) % 1f
+                x += base * (cycle - 0.5f) * 0.35f
+                alpha = 1f - 0.5f * cycle * cycle
+                trailX = -base * 0.14f
+                trailY = 0f
+                trails = 3
             }
-            painter.color(Color.WHITE, 0.9f)
-            painter.glow(ox, oy, r * 0.3f)
-            painter.color(color, 1f)
-            painter.glow(ox, oy, r * 0.5f)
+            // Breathing in and out, like a balloon being blown up.
+            PowerUpType.GROWTH -> size = base * (1f + 0.2f * sin(t * 3.2f + seed))
+            // Fading away and flickering back.
+            PowerUpType.INVISIBILITY -> {
+                val fade = 0.5f + 0.5f * sin(t * 2.2f + seed)
+                val flicker = if (sin(t * 31f + seed * 7f) > 0.6f) 0.6f else 1f
+                alpha = (0.15f + 0.85f * fade) * flicker
+            }
+            // Turning slowly, a glint sweeping across it (see drawPowerUpLight).
+            PowerUpType.SHIELD -> rotation = (t * 25f + seed * 50f) % 360f
+            // Kicking outward in sharp beats and easing back.
+            PowerUpType.REPEL -> {
+                val beat = ((t * 1.3f + seed) % 1f + 1f) % 1f
+                size = base * (1f + 0.35f * exp(-beat * 6f))
+            }
+            // A snowflake drifting round.
+            PowerUpType.FREEZE -> rotation = (t * 30f + seed * 40f) % 360f
+            // Swinging like a pendulum from a point above it.
+            PowerUpType.HOOK -> {
+                val swing = 28f * sin(t * 2.6f + seed)
+                rotation = swing
+                val pivot = base * 0.45f
+                val a = swing * MathUtils.degreesToRadians
+                x += -MathUtils.sin(a) * pivot
+                y += pivot - MathUtils.cos(a) * pivot
+            }
+            // The chevrons climbing up and starting over.
+            PowerUpType.SPEED_UP -> {
+                val cycle = ((t * 1.2f + seed) % 1f + 1f) % 1f
+                y -= base * (cycle - 0.5f) * 0.35f
+                alpha = 1f - 0.5f * cycle * cycle
+                trailX = 0f
+                trailY = base * 0.14f
+                trails = 3
+            }
+            // Spinning round and round.
+            PowerUpType.AGILITY_UP -> rotation = -((t * 220f + seed * 60f) % 360f)
+            // Jolting about, crackling.
+            PowerUpType.POTENCY_UP -> {
+                val tick = (t * 14f).toInt()
+                val jolt = MathUtils.sin(tick * 12.9898f + seed) * 43758.545f
+                val r = jolt - kotlin.math.floor(jolt)
+                x += (r - 0.5f) * base * 0.1f
+                y += (((r * 7.3f) % 1f) - 0.5f) * base * 0.1f
+                rotation = (r - 0.5f) * 16f
+                alpha = if (r > 0.85f) 0.55f else 1f
+            }
         }
     }
 
-    // The power-up itself, like a neon sign: a dark core so its icon stands out, a thick tube of
-    // fluorescent color around it with a white-hot line down its middle, all throbbing with the
-    // halo - and the icon rocking gently.
-    private fun drawPowerUp(powerUp: PowerUp) {
-        val cx = powerUp.position.x
-        val cy = powerUp.position.y
-        if (powerUp.type == PowerUpType.SHIELD) drawSupplyDropBeacon(cx, cy)
+    // The light under a power-up, additive: a soft halo in its color that follows the icon, and
+    // the type's own extras - frost glints, sparks, the shield's sweep.
+    private fun drawPowerUpHalo(powerUp: PowerUp) {
         val color = powerUpColor(powerUp.type)
+        val pose = posePowerUp(powerUp)
         val seed = powerUpSeed(powerUp)
-        val r = powerUp.radius * powerUpBeat(powerUp)
-        painter.color(color)
-        painter.disc(cx, cy, r)
-        painter.color(BalloonPainter.darken(color, 0.22f))
-        painter.disc(cx, cy, r * 0.74f)
-        painter.color(color, 0.55f)
-        painter.glow(cx, cy, r * 0.95f)
-        painter.color(Color.WHITE, 0.75f)
-        painter.circleStroke(cx, cy, r * 0.87f, max(1.5f, r * 0.08f))
-        // A glint sliding round the tube.
-        val glintAngle = beaconPhase * 1.7f + seed
-        painter.color(Color.WHITE, 0.8f)
-        painter.glow(cx + MathUtils.cos(glintAngle) * r * 0.87f, cy + MathUtils.sin(glintAngle) * r * 0.87f, r * 0.4f)
-        painter.color(Color.WHITE)
-        val iconSize = Atlas.ICON_CELL / Atlas.GAME_ICON_SCALE * (r / powerUp.radius)
-        val rock = 12f * sin(beaconPhase * 2.2f + seed)
-        painter.region(painter.atlas.gameIcons[powerUp.type.ordinal], cx, cy, iconSize, iconSize, rock)
+        val t = beaconPhase
+        painter.color(color, 0.42f * pose.alpha)
+        painter.glow(pose.x, pose.y, pose.size * 1.25f)
+        painter.color(color, 0.55f * pose.alpha)
+        painter.glow(pose.x, pose.y, pose.size * 0.7f)
+        when (powerUp.type) {
+            PowerUpType.FREEZE, PowerUpType.POTENCY_UP -> {
+                // Glints winking on and off around it.
+                val count = 4
+                for (i in 0 until count) {
+                    val phase = ((t * (if (powerUp.type == PowerUpType.FREEZE) 0.9f else 2.4f) + i / count.toFloat() + seed) % 1f + 1f) % 1f
+                    val a = i * 2.39996f + seed * 3f + (t * 0.3f).toInt() * 1.7f
+                    val d = pose.size * (0.45f + 0.15f * ((i * 0.37f + seed) % 1f))
+                    val glint = sin(phase * MathUtils.PI)
+                    val sparkleSize = pose.size * 0.32f * glint
+                    painter.color(if (powerUp.type == PowerUpType.FREEZE) Color.WHITE else color, glint)
+                    painter.region(painter.atlas.sparkle, pose.x + MathUtils.cos(a) * d, pose.y + MathUtils.sin(a) * d, sparkleSize, sparkleSize, phase * 90f)
+                }
+            }
+            PowerUpType.SHIELD -> {
+                // A bright band sweeping across the hexagon now and then.
+                val sweep = ((t * 0.7f + seed) % 1.6f + 1.6f) % 1.6f
+                if (sweep < 1f) {
+                    val offset = (sweep - 0.5f) * pose.size * 0.9f
+                    painter.color(Color.WHITE, 0.5f * sin(sweep * MathUtils.PI))
+                    painter.glowEllipse(pose.x + offset, pose.y - offset, pose.size * 0.14f, pose.size * 0.4f)
+                }
+            }
+            else -> Unit
+        }
+    }
+
+    // The icon itself, in its fluorescent color (a touch toward white, like a lit tube), over a
+    // soft dark drop shadow that keeps it legible on the bright zone edge and the floor alike.
+    private fun drawPowerUp(powerUp: PowerUp) {
+        if (powerUp.type == PowerUpType.SHIELD) drawSupplyDropBeacon(powerUp.position.x, powerUp.position.y)
+        val color = powerUpColor(powerUp.type)
+        val pose = posePowerUp(powerUp)
+        val icon = painter.atlas.gameIcons[powerUp.type.ordinal]
+        for (i in pose.trails downTo 1) {
+            painter.color(color, pose.alpha * 0.35f / i)
+            painter.region(icon, pose.x + pose.trailX * i, pose.y + pose.trailY * i, pose.size, pose.size, pose.rotation)
+        }
+        val shadow = pose.size * 0.05f
+        painter.color(Color.BLACK, 0.5f * pose.alpha)
+        painter.region(icon, pose.x + shadow, pose.y + shadow, pose.size, pose.size, pose.rotation)
+        painter.color(BalloonPainter.mix(color, Color.WHITE, 0.2f), pose.alpha)
+        painter.region(icon, pose.x, pose.y, pose.size, pose.size, pose.rotation)
     }
 
     // A rare supply drop (always SHIELD) is telegraphed with pulsing outward rings.
@@ -2004,9 +2080,8 @@ class GameRenderer(private val view: GameView) : ApplicationAdapter() {
         private const val LOOSE_SECONDS = 2.4f
         private const val LOOSE_SPEED = 620f
         private const val LOOSE_MIN_RADIUS = 24f
-        // Power-ups' throb (radians per second) and how many sparks orbit each one.
-        private const val POWERUP_BEAT_SPEED = 5f
-        private const val POWERUP_ORBITERS = 3
+        // A power-up's icon is drawn this many times its radius across.
+        private const val POWERUP_ICON_SCALE = 2.3f
         private const val MAX_STAINS = 4
 
         private const val PARTICLE_CAPACITY = 2400
@@ -2064,18 +2139,18 @@ class GameRenderer(private val view: GameView) : ApplicationAdapter() {
 
         private val POWER_UP_COLORS = PowerUpType.values().map {
             when (it) {
-                // Fluorescent: every one a fully saturated, bright hue, far enough apart to tell
-                // them apart at a glance.
-                PowerUpType.SPEED -> Color.parseColor("#FFEA00")
+                // Fluorescent, but each in the color family it always had, and the look-alike
+                // pairs (ice/shield, speed/agility, repel/potency) pulled well apart.
+                PowerUpType.SPEED -> Color.parseColor("#FFE600")
                 PowerUpType.GROWTH -> Color.parseColor("#39FF14")
-                PowerUpType.INVISIBILITY -> Color.parseColor("#B026FF")
-                PowerUpType.SHIELD -> Color.parseColor("#00B0FF")
-                PowerUpType.REPEL -> Color.parseColor("#FF2E93")
-                PowerUpType.FREEZE -> Color.parseColor("#00FFF2")
-                PowerUpType.HOOK -> Color.parseColor("#FF9100")
-                PowerUpType.SPEED_UP -> Color.parseColor("#FF1744")
-                PowerUpType.AGILITY_UP -> Color.parseColor("#C6FF00")
-                PowerUpType.POTENCY_UP -> Color.parseColor("#FF00E6")
+                PowerUpType.INVISIBILITY -> Color.parseColor("#A64DFF")
+                PowerUpType.SHIELD -> Color.parseColor("#2979FF")
+                PowerUpType.REPEL -> Color.parseColor("#FF3FA4")
+                PowerUpType.FREEZE -> Color.parseColor("#A8F0FF")
+                PowerUpType.HOOK -> Color.parseColor("#D8E0E8")
+                PowerUpType.SPEED_UP -> Color.parseColor("#FF8C00")
+                PowerUpType.AGILITY_UP -> Color.parseColor("#00E5A0")
+                PowerUpType.POTENCY_UP -> Color.parseColor("#FF2A2A")
             }
         }.toIntArray()
     }

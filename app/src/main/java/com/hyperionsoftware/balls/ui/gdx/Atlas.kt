@@ -154,7 +154,7 @@ class Atlas {
 
         // Game-icon artwork is drawn this many times bigger than its world size (see
         // drawGameIcon) and race letters at RACE_ICON_SCALE - Painter scales them back down.
-        const val GAME_ICON_SCALE = 3.2f
+        const val GAME_ICON_SCALE = 3.0f
         const val RACE_ICON_SCALE = 2.5f
         // Exhaust-style puffs and stickers are drawn with a shape "size" of this many pixels
         // inside their 128px cell.
@@ -591,7 +591,9 @@ class Atlas {
             val iconPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
                 color = Color.WHITE
                 strokeCap = Paint.Cap.ROUND
-                strokeWidth = 2.5f
+                strokeJoin = Paint.Join.ROUND
+                // Bold: the power-ups are drawn as nothing but their icon now, about 50px across.
+                strokeWidth = 3.2f
             }
             canvas.translate(ICON_CELL / 2f, ICON_CELL / 2f)
             canvas.scale(GAME_ICON_SCALE, GAME_ICON_SCALE)
