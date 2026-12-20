@@ -28,6 +28,7 @@ import com.hyperionsoftware.balls.cosmetics.ExhaustStyle
 import com.hyperionsoftware.balls.economy.HeliumRewards
 import com.hyperionsoftware.balls.economy.Wallet
 import com.hyperionsoftware.balls.game.Blob
+import com.hyperionsoftware.balls.game.DeathCause
 import com.hyperionsoftware.balls.game.GameConfig
 import com.hyperionsoftware.balls.game.GameEngine
 import com.hyperionsoftware.balls.game.GameListener
@@ -105,6 +106,26 @@ class GameRenderer(private val view: GameView) : ApplicationAdapter() {
     private var engine: GameEngine? = null
     private var matchOver = false
     private var sinceMatchOver = 0f
+
+    // After the player is knocked out: a moment of slow motion on what happened, its cause
+    // spelled out, then the camera following whoever did it (and whoever gets them in turn) as
+    // the match goes on, until the player taps - only then the game-over screen (see
+    // GameView.Callback.onPlayerEliminated). `elapsed` is real time, not the slowed game's.
+    private class DeathSequence(val caption: String, var followId: Int, var camX: Float, var camY: Float, val report: () -> Unit) {
+        var elapsed = 0f
+    }
+    private var death: DeathSequence? = null
+    @Volatile
+    var continueRequested = false
+
+    // The player's balloon, when it ran out of air, getting away like a balloon let go of before
+    // it's tied: zipping about, shrinking as it empties, then dropping.
+    private class LooseBalloon(var x: Float, var y: Float, var heading: Float, val radius: Float, val color: Int, val seed: Float) {
+        var elapsed = 0f
+        var exhaustPhase = 0f
+    }
+    private var loose: LooseBalloon? = null
+    private val looseState = BalloonPainter.State()
     private var lastBoostAvailable = false
     private var lastCarriedItemType: PowerUpType? = null
     private var botNames: List<String> = emptyList()
@@ -288,14 +309,21 @@ class GameRenderer(private val view: GameView) : ApplicationAdapter() {
             fpsCounter.reset()
             if (paused) rubPlayer.silence() else readSfxSettings()
         }
-        val dt = if (paused) 0f else clock.next(Gdx.graphics.deltaTime)
+        val realDt = if (paused) 0f else clock.next(Gdx.graphics.deltaTime)
+        val death = death
+        if (death != null) {
+            death.elapsed += realDt
+            if (continueRequested && death.elapsed > DEATH_TAP_GRACE_SECONDS) endDeathSequence(death)
+        }
+        continueRequested = false
+        val dt = realDt * (if (death != null) deathTimeScale(death.elapsed) else 1f)
         if (!paused) step(engine, dt)
         painter.beginFrame()
         draw(engine, dt, width, height)
         // Once the match is over, keep animating only long enough for the last effects to play
         // out, then stop redrawing a frame nobody is playing anymore (GameView turns continuous
         // rendering back on if it's ever resumed).
-        if (matchOver) {
+        if (matchOver && this.death == null) {
             sinceMatchOver += dt
             if (sinceMatchOver > SETTLE_AFTER_END_SECONDS) Gdx.graphics.isContinuousRendering = false
         }
@@ -320,7 +348,7 @@ class GameRenderer(private val view: GameView) : ApplicationAdapter() {
             if (finalRoundTransitionElapsed >= GameConfig.FINAL_ROUND_BANNER_SECONDS) {
                 finalRoundTransitionActive = false
             }
-        } else if (!matchOver) {
+        } else if (!matchOver || death != null) {
             engine.update(dt)
             checkBoostAvailability(engine)
             checkCarriedItemAvailability(engine)
@@ -357,6 +385,10 @@ class GameRenderer(private val view: GameView) : ApplicationAdapter() {
         lastCarriedItemType = null
         matchOver = false
         sinceMatchOver = 0f
+        death = null
+        loose = null
+        continueRequested = false
+        worldCamera.zoom = 1f
         activeItemRequested = false
         dischargeRequested = false
         lastChargeStep = -1
@@ -414,6 +446,7 @@ class GameRenderer(private val view: GameView) : ApplicationAdapter() {
             val victim = engine.blobs.find { it.id == victimId }
             val absorber = engine.blobs.find { it.id == absorberId }
             stains.remove(victimId)
+            death?.let { if (it.followId == victimId) it.followId = absorberId }
             if (victim != null && absorber != null) {
                 // Where, on the absorber's latex, the other one went in - kept relative to the
                 // way it faces, so the smudge turns with it.
@@ -574,10 +607,19 @@ class GameRenderer(private val view: GameView) : ApplicationAdapter() {
             PersonalRecords.tryBeat(context, RecordType.LONGEST_MATCH, elapsedSeconds.toInt())
             PersonalRecords.tryBeat(context, RecordType.DAILY_STREAK, DailyChallenges.streak(context))
             if (playerWon) PersonalRecords.incrementTotalWins(context)
-            view.post {
-                view.callback?.onGameOver(
-                    playerWon, finalRadius.toInt(), playersRemaining, opponentsAbsorbed, elapsedSeconds.toInt(), reachedFinalRound
-                )
+            val report = {
+                view.post {
+                    view.callback?.onGameOver(
+                        playerWon, finalRadius.toInt(), playersRemaining, opponentsAbsorbed, elapsedSeconds.toInt(), reachedFinalRound
+                    )
+                }
+                Unit
+            }
+            val engine = engine
+            if (playerWon || engine == null) {
+                report()
+            } else {
+                startDeathSequence(engine, report)
             }
         }
 
@@ -811,6 +853,162 @@ class GameRenderer(private val view: GameView) : ApplicationAdapter() {
         }
     }
 
+    // ---- Death sequence ----------------------------------------------------------------------
+
+    private fun startDeathSequence(engine: GameEngine, report: () -> Unit) {
+        val player = engine.player
+        val killer = engine.playerKillerId
+        val killerName = if (killer >= 0) blobLabel(killer) else ""
+        val caption = when (engine.playerDeathCause) {
+            DeathCause.ABSORBED -> context.getString(R.string.death_absorbed_by, killerName)
+            DeathCause.ZAPPED -> context.getString(R.string.death_zapped_by, killerName)
+            DeathCause.ZONE -> context.getString(R.string.death_zone)
+            DeathCause.SPRINTED_DRY -> context.getString(R.string.death_sprinted_dry)
+            DeathCause.DEFLATED, null -> context.getString(R.string.death_deflated)
+        }
+        death = DeathSequence(caption, killer, player.position.x, player.position.y, report)
+        // Run out of air (rather than swallowed): it gets away, the way a balloon let go does.
+        if (engine.playerDeathCause != DeathCause.ABSORBED) {
+            loose = LooseBalloon(
+                player.position.x, player.position.y,
+                MathUtils.atan2(player.facingDirection.y, player.facingDirection.x),
+                max(player.radius, LOOSE_MIN_RADIUS), player.color, MathUtils.random(10f)
+            )
+            view.post { view.setDeathHiss(true) }
+        }
+        shake = max(shake, 10f)
+        view.post { view.callback?.onPlayerEliminated() }
+    }
+
+    private fun endDeathSequence(sequence: DeathSequence) {
+        death = null
+        if (loose != null) {
+            loose = null
+            view.post { view.setDeathHiss(false) }
+        }
+        sequence.report()
+    }
+
+    // Slow motion right as it happens, easing back to full speed.
+    private fun deathTimeScale(elapsed: Float): Float {
+        if (elapsed < DEATH_SLOW_SECONDS) return DEATH_SLOW_SCALE
+        val t = ((elapsed - DEATH_SLOW_SECONDS) / DEATH_EASE_SECONDS).coerceAtMost(1f)
+        return DEATH_SLOW_SCALE + (1f - DEATH_SLOW_SCALE) * t * t * (3f - 2f * t)
+    }
+
+    // Closing in on the scene, then backing off a little to watch the match go on.
+    private fun deathZoom(elapsed: Float): Float {
+        val closeIn = smoothStep((elapsed / 0.6f).coerceIn(0f, 1f))
+        val backOff = smoothStep(((elapsed - 2.4f) / 1f).coerceIn(0f, 1f))
+        return 1f - DEATH_ZOOM_IN * closeIn + (DEATH_ZOOM_IN - DEATH_ZOOM_WATCH) * backOff
+    }
+
+    private fun smoothStep(t: Float): Float = t * t * (3f - 2f * t)
+
+    // Where the camera wants to be while the player watches: the loose balloon while it's still
+    // flying, then whoever it's following - and if that one's gone, the nearest balloon left.
+    private fun deathCameraTarget(engine: GameEngine, sequence: DeathSequence, realDt: Float) {
+        var tx = sequence.camX
+        var ty = sequence.camY
+        val loose = loose
+        if (loose != null) {
+            tx = loose.x
+            ty = loose.y
+        } else {
+            var followed = engine.blobs.firstOrNull { it.id == sequence.followId && it.alive }
+            if (followed == null) {
+                followed = engine.blobs.filter { it.alive && it !== engine.player }
+                    .minByOrNull { hypot(it.position.x - sequence.camX, it.position.y - sequence.camY) }
+                sequence.followId = followed?.id ?: -1
+            }
+            if (followed != null) {
+                tx = followed.position.x
+                ty = followed.position.y
+            }
+        }
+        val k = 1f - exp(-realDt / DEATH_CAMERA_SMOOTHING)
+        sequence.camX += (tx - sequence.camX) * k
+        sequence.camY += (ty - sequence.camY) * k
+    }
+
+    private fun updateLooseBalloon(dt: Float) {
+        val b = loose ?: return
+        b.elapsed += dt
+        b.exhaustPhase += dt
+        val life = b.elapsed / LOOSE_SECONDS
+        if (life >= 1f) {
+            loose = null
+            deflateBurst(b.x, b.y)
+            view.post { view.setDeathHiss(false) }
+            return
+        }
+        // Erratic, like the real thing: the jet swings the neck about as it goes.
+        val turn = 5f * sin(b.elapsed * 9f + b.seed) + 3f * sin(b.elapsed * 23f + b.seed * 2f)
+        b.heading += turn * dt
+        val speed = LOOSE_SPEED * (1f - 0.6f * life)
+        b.x += MathUtils.cos(b.heading) * speed * dt
+        b.y += MathUtils.sin(b.heading) * speed * dt
+    }
+
+    private fun looseBalloonState(b: LooseBalloon): BalloonPainter.State = looseState.apply {
+        val life = (b.elapsed / LOOSE_SECONDS).coerceIn(0f, 1f)
+        x = b.x
+        y = b.y
+        // Emptying as it goes; at the very end it drops away - shrinking out of sight below.
+        val drop = ((life - 0.85f) / 0.15f).coerceIn(0f, 1f)
+        radius = b.radius * (1f - 0.55f * life) * (1f - 0.5f * drop)
+        facingX = MathUtils.cos(b.heading)
+        facingY = MathUtils.sin(b.heading)
+        color = b.color
+        alpha = 1f - drop
+        exhaustPhase = b.exhaustPhase
+        isThrusting = drop < 1f
+        isBoosting = life < 0.85f
+        isFrozen = false
+        isStunned = false
+        isShielded = false
+        isSpeedBoosted = false
+        isInvisible = false
+        sticker = selectedSticker
+        cordColor = selectedCord.colorInt
+        exhaustStyle = selectedExhaustStyle
+        body = null
+        charge = 0f
+        seed = 7
+        stains = null
+        val speed = LOOSE_SPEED * (1f - 0.6f * life)
+        velocityX = facingX * speed
+        velocityY = facingY * speed
+    }
+
+    // The cause, big, near the top of the field; who's being watched under it; and the prompt
+    // to tap at the bottom, once the moment has had time to sink in.
+    private fun drawDeathCaption(width: Float, height: Float, text: Boolean) {
+        val sequence = death ?: return
+        val appear = smoothStep((sequence.elapsed / 0.4f).coerceIn(0f, 1f))
+        val y = hud.barHeight + (height - hud.barHeight) * 0.16f
+        if (!text) {
+            painter.color(Color.BLACK, 0.45f * appear)
+            painter.rect(0f, y - 44f * density, width, 78f * density)
+            return
+        }
+        val punch = 1f + 0.3f * (1f - appear)
+        painter.text(sequence.caption, width / 2f, y, finalRoundTitleStyle, DEATH_CAPTION_COLOR, appear, punch)
+        val engine = engine
+        if (loose == null && engine != null && sequence.followId >= 0 && sequence.elapsed > 1f) {
+            val watching = context.getString(R.string.death_watching, blobLabel(sequence.followId))
+            painter.text(watching, width / 2f, y + 24f * density, finalRoundWarningStyle, Color.WHITE, 0.85f * appear)
+        }
+        if (sequence.elapsed > DEATH_PROMPT_SECONDS) {
+            val fade = ((sequence.elapsed - DEATH_PROMPT_SECONDS) / 0.5f).coerceAtMost(1f)
+            val pulse = 0.6f + 0.4f * sin(sequence.elapsed * 4f)
+            painter.text(
+                context.getString(R.string.death_tap_to_continue), width / 2f, height - 56f * density,
+                finalRoundTitleStyle, Color.WHITE, fade * pulse
+            )
+        }
+    }
+
     // ---- Frame -----------------------------------------------------------------------------
 
     private fun draw(engine: GameEngine, dt: Float, width: Float, height: Float) {
@@ -824,8 +1022,22 @@ class GameRenderer(private val view: GameView) : ApplicationAdapter() {
         // (and stops at the world's edges) within that, never underneath the bar.
         val barHeight = hud.barHeight
         val fieldHeight = height - barHeight
-        var camX = cameraCoord(player.position.x, width, GameConfig.WORLD_WIDTH)
-        var camY = cameraCoord(player.position.y, fieldHeight, GameConfig.WORLD_HEIGHT)
+        val sequence = death
+        updateLooseBalloon(dt)
+        val focusX: Float
+        val focusY: Float
+        if (sequence != null) {
+            // Real time, so the camera doesn't crawl through the slow motion.
+            deathCameraTarget(engine, sequence, Gdx.graphics.deltaTime.coerceAtMost(0.1f))
+            focusX = sequence.camX
+            focusY = sequence.camY
+            worldCamera.zoom = deathZoom(sequence.elapsed)
+        } else {
+            focusX = player.position.x
+            focusY = player.position.y
+        }
+        var camX = cameraCoord(focusX, width, GameConfig.WORLD_WIDTH)
+        var camY = cameraCoord(focusY, fieldHeight, GameConfig.WORLD_HEIGHT)
         if (shake > 0f && dt > 0f) {
             camX += MathUtils.random(-shake, shake)
             camY += MathUtils.random(-shake, shake)
@@ -922,6 +1134,12 @@ class GameRenderer(private val view: GameView) : ApplicationAdapter() {
                 balloons.drawBalloon(state)
             }
         }
+        loose?.let {
+            val state = looseBalloonState(it)
+            balloons.emitSmoke(state, dt)
+            balloons.drawShadow(state)
+            balloons.drawBalloon(state)
+        }
         particles.draw(painter, Particles.Kind.MIST, painter.atlas.glow, left, top, right, bottom)
         fx.drawOver(left, top, right, bottom)
 
@@ -954,10 +1172,12 @@ class GameRenderer(private val view: GameView) : ApplicationAdapter() {
         drawFinalRoundWarning(engine, width, height)
         drawCountdown(width, height, text = false)
         drawFinalRoundTransition(width, height, text = false)
+        drawDeathCaption(width, height, text = false)
         drawAchievementPopups(dt, width, text = false)
         if (showFps) fpsCounter.drawBackground(painter, width, height)
         drawCountdown(width, height, text = true)
         drawFinalRoundTransition(width, height, text = true)
+        drawDeathCaption(width, height, text = true)
         if (!countdownActive && !finalRoundTransitionActive && !paused) checkLiveAchievements(player)
         drawAchievementPopups(dt, width, text = true)
         if (showFps) fpsCounter.drawText(painter, width, height)
@@ -1767,6 +1987,23 @@ class GameRenderer(private val view: GameView) : ApplicationAdapter() {
         // How long a balloon takes to swell to its new size after swallowing another (time
         // constant, seconds), and how many smudges of swallowed colors it can carry at once.
         private const val SWELL_SECONDS = 0.12f
+        // The death sequence: how slow, for how long, and the ease back to full speed (seconds of
+        // real time); how far the camera closes in and where it settles to watch; how soon a tap
+        // counts and when the prompt to tap appears.
+        private const val DEATH_SLOW_SCALE = 0.25f
+        private const val DEATH_SLOW_SECONDS = 0.9f
+        private const val DEATH_EASE_SECONDS = 1.1f
+        private const val DEATH_ZOOM_IN = 0.28f
+        private const val DEATH_ZOOM_WATCH = 0.12f
+        private const val DEATH_CAMERA_SMOOTHING = 0.35f
+        private const val DEATH_TAP_GRACE_SECONDS = 0.6f
+        private const val DEATH_PROMPT_SECONDS = 1.6f
+        private val DEATH_CAPTION_COLOR = Color.parseColor("#FF6E6E")
+        // The loose balloon: how long it flies (game seconds), how fast, and the smallest it's
+        // drawn at - a balloon dies of deflation tiny, too small to follow otherwise.
+        private const val LOOSE_SECONDS = 2.4f
+        private const val LOOSE_SPEED = 620f
+        private const val LOOSE_MIN_RADIUS = 24f
         // Power-ups' throb (radians per second) and how many sparks orbit each one.
         private const val POWERUP_BEAT_SPEED = 5f
         private const val POWERUP_ORBITERS = 3

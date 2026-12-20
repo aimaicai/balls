@@ -157,6 +157,13 @@
 
     <string name="game_zone_death">Eliminato!</string>
     <string name="game_deflate_death">Sgonfiato!</string>
+    <string name="death_absorbed_by">Inglobato da %1$s</string>
+    <string name="death_zone">Sgonfiato fuori dalla zona</string>
+    <string name="death_deflated">Sei rimasto senz\'aria</string>
+    <string name="death_sprinted_dry">Hai bruciato tutta l\'aria nello scatto</string>
+    <string name="death_zapped_by">Folgorato da %1$s</string>
+    <string name="death_watching">Stai guardando %1$s</string>
+    <string name="death_tap_to_continue">Tocca per continuare</string>
     <string name="game_static_charged">Carico!</string>
     <string name="game_static_zapped">Folgorato!</string>
     <string name="game_static_backfire">Scarica a vuoto!</string>

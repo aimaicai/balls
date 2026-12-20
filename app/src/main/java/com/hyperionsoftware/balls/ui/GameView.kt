@@ -39,6 +39,9 @@ class GameView @JvmOverloads constructor(
         // the player picked for the rest of the match - see GameActivity, which switches
         // background music to a dedicated final-round track on this.
         fun onFinalRoundStarted()
+        // The player is out: the death sequence starts and the match carries on for them to
+        // watch, until they tap (see continueAfterDeath) - only then does onGameOver follow.
+        fun onPlayerEliminated()
     }
 
     var callback: Callback? = null
@@ -96,6 +99,17 @@ class GameView @JvmOverloads constructor(
 
     fun setBoosting(active: Boolean) {
         if (started) renderer.playerBoosting = active
+        if (active && SfxSettings.isEnabled(context)) hiss.start(SfxSettings.getVolume(context) / 100f) else hiss.stop()
+    }
+
+    // Ends the death sequence: the game-over screen follows (see Callback.onPlayerEliminated).
+    fun continueAfterDeath() {
+        if (started) renderer.continueRequested = true
+    }
+
+    // The air rushing out of the player's balloon as it flies off (see GameRenderer's loose
+    // balloon) - the same hiss as a sprint.
+    fun setDeathHiss(active: Boolean) {
         if (active && SfxSettings.isEnabled(context)) hiss.start(SfxSettings.getVolume(context) / 100f) else hiss.stop()
     }
 

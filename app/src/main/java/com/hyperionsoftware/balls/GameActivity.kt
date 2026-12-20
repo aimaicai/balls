@@ -6,7 +6,9 @@ import android.os.Bundle
 import android.text.InputFilter
 import android.text.InputType
 import android.view.MotionEvent
+import android.view.View
 import android.widget.EditText
+import android.widget.FrameLayout
 import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
 import com.badlogic.gdx.backends.android.AndroidFragmentApplication
@@ -119,6 +121,7 @@ class GameActivity : AppCompatActivity(), GameView.Callback, AndroidFragmentAppl
             .setCancelable(false)
             .setPositiveButton(getString(R.string.pause_resume)) { _, _ -> binding.gameView.resumeGame() }
             .setNeutralButton(getString(R.string.pause_restart)) { _, _ ->
+                endSpectating()
                 binding.gameView.restart(
                     botCount, powerUpFrequencyLevel, arenaSize, skipToFinalRound, botAggressivenessLevel, safeZoneShrinkSpeedLevel
                 )
@@ -129,6 +132,36 @@ class GameActivity : AppCompatActivity(), GameView.Callback, AndroidFragmentAppl
             }
             .setNegativeButton(getString(R.string.pause_menu)) { _, _ -> goToMenu() }
             .show()
+    }
+
+    // While the player watches the match go on after being knocked out, a tap anywhere (below
+    // the pause button) moves on to the game-over screen; the controls are of no use meanwhile.
+    private var tapToContinue: View? = null
+
+    override fun onPlayerEliminated() {
+        binding.gameView.setBoosting(false)
+        setControlsVisible(false)
+        if (tapToContinue != null) return
+        val catcher = View(this).apply {
+            setOnClickListener { binding.gameView.continueAfterDeath() }
+        }
+        // Right above the game, so the pause button stays on top of it.
+        binding.root.addView(catcher, 1, FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT))
+        tapToContinue = catcher
+    }
+
+    private fun endSpectating() {
+        tapToContinue?.let { binding.root.removeView(it) }
+        tapToContinue = null
+        setControlsVisible(true)
+    }
+
+    private fun setControlsVisible(visible: Boolean) {
+        val visibility = if (visible) View.VISIBLE else View.INVISIBLE
+        binding.joystickView.visibility = visibility
+        binding.boostButton.visibility = visibility
+        binding.activeItemButton.visibility = visibility
+        binding.staticDischargeButton.visibility = visibility
     }
 
     override fun onGameOver(

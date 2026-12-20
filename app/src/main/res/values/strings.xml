@@ -158,6 +158,13 @@
 
     <string name="game_zone_death">Eliminated!</string>
     <string name="game_deflate_death">Deflated!</string>
+    <string name="death_absorbed_by">Absorbed by %1$s</string>
+    <string name="death_zone">Deflated outside the zone</string>
+    <string name="death_deflated">You ran out of air</string>
+    <string name="death_sprinted_dry">You burned all your air sprinting</string>
+    <string name="death_zapped_by">Zapped by %1$s</string>
+    <string name="death_watching">Watching %1$s</string>
+    <string name="death_tap_to_continue">Tap to continue</string>
     <string name="game_static_charged">Charged!</string>
     <string name="game_static_zapped">Zapped!</string>
     <string name="game_static_backfire">Backfire!</string>

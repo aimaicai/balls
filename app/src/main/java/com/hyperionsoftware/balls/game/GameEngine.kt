@@ -59,6 +59,10 @@ interface GameListener {
     )
 }
 
+// How the player's balloon was knocked out of the match, for the death sequence (see
+// GameEngine.playerDeathCause).
+enum class DeathCause { ABSORBED, ZONE, DEFLATED, SPRINTED_DRY, ZAPPED }
+
 class GameEngine(
     botCount: Int,
     powerUpFrequencyLevel: Int,
@@ -225,6 +229,22 @@ class GameEngine(
     // for reaching the final round) without needing its own copy of the trigger logic.
     val isFinalRoundActive: Boolean get() = finalRoundTriggered
 
+    // Once the player is out, the match carries on without them (the bots keep playing it out,
+    // for the player to watch) until only one balloon is left - see checkGameOver.
+    var playerDeathCause: DeathCause? = null
+        private set
+    // Whoever knocked the player out (absorbed or zapped them), or -1.
+    var playerKillerId: Int = -1
+        private set
+    private var playerEliminated = false
+    val isPlayerEliminated: Boolean get() = playerEliminated
+
+    private fun notePlayerDeath(victim: Blob, cause: DeathCause, killer: Blob? = null) {
+        if (victim !== player || playerDeathCause != null) return
+        playerDeathCause = cause
+        playerKillerId = killer?.id ?: -1
+    }
+
     // Exposed so the HUD can show a live running score during the match, not just the
     // final tally at game over.
     val playerOpponentsAbsorbed: Int get() = playerAbsorbCount
@@ -358,6 +378,7 @@ class GameEngine(
             if (!blob.alive || !blob.isBoosting) continue
             val died = blob.applyBoostDrain(dt)
             if (died) {
+                notePlayerDeath(blob, DeathCause.SPRINTED_DRY)
                 listener.onDeflateDeath(blob.position.x, blob.position.y, blob === player)
             }
         }
@@ -384,8 +405,10 @@ class GameEngine(
             val died = blob.applyAmbientDeflation(inZone, dt)
             if (died) {
                 if (inZone) {
+                    notePlayerDeath(blob, DeathCause.DEFLATED)
                     listener.onDeflateDeath(blob.position.x, blob.position.y, blob === player)
                 } else {
+                    notePlayerDeath(blob, DeathCause.ZONE)
                     listener.onZoneDeath(blob.position.x, blob.position.y, blob === player)
                 }
             }
@@ -612,6 +635,7 @@ class GameEngine(
             val x = smaller.position.x
             val y = smaller.position.y
             bigger.absorb(smaller)
+            notePlayerDeath(smaller, DeathCause.ABSORBED, bigger)
             if (bigger === player) playerAbsorbCount++
 
             val comboCount = registerAbsorbCombo(bigger)
@@ -723,6 +747,7 @@ class GameEngine(
         }
         val chained = target.isFullyCharged
         if (target.applyStaticShock()) {
+            notePlayerDeath(target, DeathCause.ZAPPED, arc.launcher)
             listener.onDeflateDeath(target.position.x, target.position.y, target === player)
             return
         }
@@ -857,8 +882,12 @@ class GameEngine(
 
     private fun checkGameOver() {
         if (!player.alive) {
-            gameOver = true
-            listener.onGameOver(false, player.radius, aliveCount(), playerAbsorbCount, matchElapsed, finalRoundTriggered)
+            // Reported once, the moment it happens; the bots then keep playing until one is left.
+            if (!playerEliminated) {
+                playerEliminated = true
+                listener.onGameOver(false, player.radius, aliveCount(), playerAbsorbCount, matchElapsed, finalRoundTriggered)
+            }
+            if (aliveCount() <= 1) gameOver = true
             return
         }
         if (aliveCount() <= 1) {
