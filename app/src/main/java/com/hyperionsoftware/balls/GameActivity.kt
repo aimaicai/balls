@@ -99,7 +99,7 @@ class GameActivity : AppCompatActivity(), GameView.Callback, AndroidFragmentAppl
         super.onPause()
         binding.gameView.setBoosting(false)
         binding.gameView.pauseGame()
-        musicPlayer.stop()
+        musicPlayer.stopUnlessFading()
     }
 
     override fun onDestroy() {
@@ -143,6 +143,7 @@ class GameActivity : AppCompatActivity(), GameView.Callback, AndroidFragmentAppl
         // while watching must not cost the player what the match earned.
         Wallet.add(this, HeliumRewards.forMatch(false, opponentsAbsorbed, elapsedSeconds, reachedFinalRound))
         binding.gameView.setBoosting(false)
+        musicPlayer.windDown()
         setControlsVisible(false)
         if (tapToContinue != null) return
         val catcher = View(this).apply {
@@ -156,6 +157,7 @@ class GameActivity : AppCompatActivity(), GameView.Callback, AndroidFragmentAppl
     private fun endSpectating() {
         tapToContinue?.let { binding.root.removeView(it) }
         tapToContinue = null
+        musicPlayer.resetEffects()
         setControlsVisible(true)
     }
 
@@ -175,6 +177,7 @@ class GameActivity : AppCompatActivity(), GameView.Callback, AndroidFragmentAppl
         elapsedSeconds: Int,
         reachedFinalRound: Boolean
     ) {
+        if (!playerWon) musicPlayer.fadeOut()
         val score = HighScores.computeScore(playerWon, elapsedSeconds, opponentsAbsorbed, reachedFinalRound)
         // The daily challenge itself is already recorded by GameView's own onGameOver
         // listener, which runs first and needs the streak up to date to check its
