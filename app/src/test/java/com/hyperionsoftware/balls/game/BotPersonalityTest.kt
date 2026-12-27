@@ -132,6 +132,9 @@ class BotPersonalityTest {
         threat.radius = 100f
         threat.position = Vector2(cx + 240f, cy)
 
+        // Same for the CAUTIOUS bot until its own turn below.
+        cautious.position = Vector2(cx - 50_000f, cy - 50_000f)
+
         // 240 sits between BALANCED's panic threshold ((40+100) * 1.5 = 210, so this is
         // already outside it) and CAUTIOUS's ((40+100) * 1.5 * 1.3 = 273, still inside it).
         balanced.radius = 40f

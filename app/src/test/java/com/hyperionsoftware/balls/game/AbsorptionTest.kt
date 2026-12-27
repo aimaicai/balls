@@ -13,7 +13,11 @@ import org.junit.Test
 class AbsorptionTest {
 
     private fun newEngine(botCount: Int = 1) =
-        GameEngine(botCount = botCount, powerUpFrequencyLevel = 1, listener = TestGameListener())
+        GameEngine(botCount = botCount, powerUpFrequencyLevel = 1, listener = TestGameListener()).apply {
+            // One spawning right where a test puts its balloons would be picked up and change
+            // their size - a rare flake otherwise.
+            powerUps.clear()
+        }
 
     @Test
     fun `a blob big enough absorbs a touching smaller one and grows by conserved area`() {

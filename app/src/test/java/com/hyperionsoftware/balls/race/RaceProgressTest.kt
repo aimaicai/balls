@@ -35,6 +35,9 @@ class RaceProgressTest {
             // (freeze blocks its own movement, not the ambient leak), dropping aliveCount to
             // 1 and ending the race by elimination before the player ever finishes a lap.
             for (blob in engine.blobs) blob.applyPowerUp(PowerUpType.SHIELD)
+            // Driving over a speed pickup covers more laps than these tests time for - a rare
+            // flake otherwise.
+            engine.powerUps.clear()
             val lookahead = track.pointAtArcLength(engine.player.trackArcPosition + RaceConfig.LOOKAHEAD_DISTANCE)
             engine.player.inputDirection = (lookahead - engine.player.position).normalized()
             engine.update(dt)

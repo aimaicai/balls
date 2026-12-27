@@ -21,6 +21,8 @@ class StaticChargeTest {
         val dt = 1f / 60f
         bot.applyFreeze(seconds + 1f)
         repeat((seconds / dt).toInt()) {
+            // A speed pickup under them would change how far they slide - a rare flake otherwise.
+            engine.powerUps.clear()
             player.radius = 40f
             bot.radius = 40f
             player.position = Vector2(1000f, 1000f)
@@ -62,6 +64,7 @@ class StaticChargeTest {
         val dt = 1f / 60f
         bots.forEach { it.applyFreeze(5f) }
         repeat(60) {
+            engine.powerUps.clear()
             player.radius = 40f
             player.position = Vector2(1000f, 1000f)
             player.facingDirection = Vector2(0f, -1f)
