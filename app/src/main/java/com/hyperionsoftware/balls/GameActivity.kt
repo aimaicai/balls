@@ -138,7 +138,10 @@ class GameActivity : AppCompatActivity(), GameView.Callback, AndroidFragmentAppl
     // the pause button) moves on to the game-over screen; the controls are of no use meanwhile.
     private var tapToContinue: View? = null
 
-    override fun onPlayerEliminated() {
+    override fun onPlayerEliminated(opponentsAbsorbed: Int, elapsedSeconds: Int, reachedFinalRound: Boolean) {
+        // Paid out right away, not after the tap: leaving or restarting from the pause menu
+        // while watching must not cost the player what the match earned.
+        Wallet.add(this, HeliumRewards.forMatch(false, opponentsAbsorbed, elapsedSeconds, reachedFinalRound))
         binding.gameView.setBoosting(false)
         setControlsVisible(false)
         if (tapToContinue != null) return
@@ -178,7 +181,8 @@ class GameActivity : AppCompatActivity(), GameView.Callback, AndroidFragmentAppl
         // DAILY_DEDICATION achievement - nothing left to do with it here.
 
         val heliumEarned = HeliumRewards.forMatch(playerWon, opponentsAbsorbed, elapsedSeconds, reachedFinalRound)
-        Wallet.add(this, heliumEarned)
+        // A loss was already paid out in onPlayerEliminated.
+        if (playerWon) Wallet.add(this, heliumEarned)
 
         fun goToScores(highlightTimestamp: Long? = null) {
             startActivity(

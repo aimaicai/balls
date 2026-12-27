@@ -41,7 +41,7 @@ class GameView @JvmOverloads constructor(
         fun onFinalRoundStarted()
         // The player is out: the death sequence starts and the match carries on for them to
         // watch, until they tap (see continueAfterDeath) - only then does onGameOver follow.
-        fun onPlayerEliminated()
+        fun onPlayerEliminated(opponentsAbsorbed: Int, elapsedSeconds: Int, reachedFinalRound: Boolean)
     }
 
     var callback: Callback? = null

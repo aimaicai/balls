@@ -113,6 +113,9 @@ class GameRenderer(private val view: GameView) : ApplicationAdapter() {
     // GameView.Callback.onPlayerEliminated). `elapsed` is real time, not the slowed game's.
     private class DeathSequence(val caption: String, var followId: Int, var camX: Float, var camY: Float, val report: () -> Unit) {
         var elapsed = 0f
+        // Tapped away: the match freezes where it is, the camera staying put behind whatever
+        // the game-over flow shows on top.
+        var ended = false
     }
     private var death: DeathSequence? = null
     @Volatile
@@ -313,7 +316,7 @@ class GameRenderer(private val view: GameView) : ApplicationAdapter() {
         val death = death
         if (death != null) {
             death.elapsed += realDt
-            if (continueRequested && death.elapsed > DEATH_TAP_GRACE_SECONDS) endDeathSequence(death)
+            if (continueRequested && !death.ended && death.elapsed > DEATH_TAP_GRACE_SECONDS) endDeathSequence(death)
         }
         continueRequested = false
         val dt = realDt * (if (death != null) deathTimeScale(death.elapsed) else 1f)
@@ -323,7 +326,7 @@ class GameRenderer(private val view: GameView) : ApplicationAdapter() {
         // Once the match is over, keep animating only long enough for the last effects to play
         // out, then stop redrawing a frame nobody is playing anymore (GameView turns continuous
         // rendering back on if it's ever resumed).
-        if (matchOver && this.death == null) {
+        if (matchOver && this.death?.ended != false) {
             sinceMatchOver += dt
             if (sinceMatchOver > SETTLE_AFTER_END_SECONDS) Gdx.graphics.isContinuousRendering = false
         }
@@ -348,7 +351,7 @@ class GameRenderer(private val view: GameView) : ApplicationAdapter() {
             if (finalRoundTransitionElapsed >= GameConfig.FINAL_ROUND_BANNER_SECONDS) {
                 finalRoundTransitionActive = false
             }
-        } else if (!matchOver || death != null) {
+        } else if (!matchOver || death?.ended == false) {
             engine.update(dt)
             checkBoostAvailability(engine)
             checkCarriedItemAvailability(engine)
@@ -877,11 +880,14 @@ class GameRenderer(private val view: GameView) : ApplicationAdapter() {
             view.post { view.setDeathHiss(true) }
         }
         shake = max(shake, 10f)
-        view.post { view.callback?.onPlayerEliminated() }
+        val absorbed = engine.playerOpponentsAbsorbed
+        val elapsed = engine.matchElapsed.toInt()
+        val finalRound = engine.isFinalRoundActive
+        view.post { view.callback?.onPlayerEliminated(absorbed, elapsed, finalRound) }
     }
 
     private fun endDeathSequence(sequence: DeathSequence) {
-        death = null
+        sequence.ended = true
         if (loose != null) {
             loose = null
             view.post { view.setDeathHiss(false) }
@@ -984,7 +990,7 @@ class GameRenderer(private val view: GameView) : ApplicationAdapter() {
     // The cause, big, near the top of the field; who's being watched under it; and the prompt
     // to tap at the bottom, once the moment has had time to sink in.
     private fun drawDeathCaption(width: Float, height: Float, text: Boolean) {
-        val sequence = death ?: return
+        val sequence = death?.takeIf { !it.ended } ?: return
         val appear = smoothStep((sequence.elapsed / 0.4f).coerceIn(0f, 1f))
         val y = hud.barHeight + (height - hud.barHeight) * 0.16f
         if (!text) {
